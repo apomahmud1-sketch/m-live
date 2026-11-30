@@ -1,12 +1,10 @@
 # Privacy Policy — M Live
 
-**Last updated:** 15 November 2026
+**Last updated:** 1 December 2026
 **App:** M Live (Android package `com.mlive.app`)
-**Contact:** [PUT YOUR SUPPORT EMAIL HERE — e.g. support@mlive.co.uk]
+**Contact:** apomahmud1@gmail.com
 
-> This is a simple template to start from. Before you publish on Google
-> Play, have it checked by someone who knows the rules in your country.
-> Do not publish it with the placeholder email still in it.
+> Before you publish on Google Play, have it checked by someone who knows the rules in your country.
 
 ## 1. Who we are
 
