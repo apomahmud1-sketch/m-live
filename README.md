@@ -122,5 +122,8 @@ m-live-apk-project/
 - ✅ Token server `/health` → `{ok:true, configured:true}`.
 - ✅ Auth redirect allowlist includes `mlive://**`.
 - ✅ No demo data in the app (grep verified); no fake coin minting.
-- ⏳ Local Android debug build — in progress (see `~/workspace/mlive-build.log`).
+- ⏳ Local Android debug build — **DONE 1 Dec 2026**: `M-Live-v1.0.0-debug-2026-12-01.apk`
+  (362 MB, versionCode 2, label "M Live", debug-signed — uninstall any older
+  M Live first). Drive: https://drive.google.com/file/d/1ZxepI_RJv6iKaYbgAPiN0Xqf5oPN20zK/view
+  (MD5 `240845246adf561cd82ab9422af87ef2`, verified).
 - ❌ Not tested on a real phone yet (no phone available to this agent).
