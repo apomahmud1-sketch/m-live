@@ -1,9 +1,11 @@
 // ─────────────────────────────────────────────────────────────────
-// M Live — single place for the Agora App ID.
-// ⚠️ DO NOT put a real App ID in this file when sharing screenshots.
-// Put your real (free) App ID in app.json > extra.AGORA_APP_ID
-// or in a .env file (see .env.example). The placeholder below means
-// "no real video yet" — the app shows a clear message instead.
+// M Live — app-wide constants.
+// AGORA_APP_ID comes from app.json > extra.AGORA_APP_ID (the Livo
+// Agora project, shared with M Live). Live video tokens come from the
+// token server — the app never ships a certificate.
+// GIFTS below is the FALLBACK catalogue: the app loads the real
+// catalogue from the mlive_gifts table and only uses this list if
+// the backend cannot be reached.
 // ─────────────────────────────────────────────────────────────────
 import Constants from 'expo-constants';
 
@@ -15,7 +17,12 @@ export const AGORA_APP_ID =
 export const AGORA_APP_ID_IS_PLACEHOLDER =
   !AGORA_APP_ID || AGORA_APP_ID === 'YOUR_AGORA_APP_ID_HERE';
 
-// 1 gift coin = 1 diamond for the host (easy to change later).
+// Token server (shared with Livo — same Agora project).
+export const TOKEN_SERVER_URL =
+  process.env.EXPO_PUBLIC_TOKEN_SERVER_URL ||
+  'https://livo-token-server.onrender.com';
+
+// 1 gift coin = 1 diamond for the host.
 export const COIN_TO_DIAMOND_RATE = 1;
 
 export const COLORS = {
@@ -33,7 +40,21 @@ export const COLORS = {
   grey: '#6b7280',
   lightGrey: '#e5e7eb',
   lavender: '#f5f3ff',
+  green: '#16a34a',
+  red: '#ef4444',
+  amber: '#d97706',
 };
+
+export const AVATAR_COLORS = [
+  '#f472b6',
+  '#a78bfa',
+  '#60a5fa',
+  '#fbbf24',
+  '#34d399',
+  '#fb7185',
+  '#7c3aed',
+  '#ec4899',
+];
 
 export const GIFTS = [
   { id: 'rose', name: 'Rose', emoji: '🌹', price: 10 },
@@ -54,3 +75,5 @@ export const RECHARGE_PACKS = [
 ];
 
 export const WITHDRAW_METHODS = ['bKash', 'Nagad', 'Bank', 'USDT'];
+
+export const LANGUAGES = ['English', 'Bengali'];
