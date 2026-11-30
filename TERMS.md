@@ -1,11 +1,10 @@
 # Terms of Use — M Live
 
-**Last updated:** 15 November 2026
+**Last updated:** 1 December 2026
 **App:** M Live (Android package `com.mlive.app`)
-**Contact:** [PUT YOUR SUPPORT EMAIL HERE — e.g. support@mlive.co.uk]
+**Contact:** apomahmud1@gmail.com
 
-> Simple template to start from. Have it checked before you publish.
-> Do not publish it with the placeholder email still in it.
+> Have it checked before you publish.
 
 ## 1. You must be 18 or older
 
