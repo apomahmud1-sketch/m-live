@@ -1,49 +1,277 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
-import { COIN_TO_DIAMOND_RATE } from './config';
+// ─────────────────────────────────────────────────────────────────
+// M Live — real app state, backed by Supabase.
+//
+// - Auth: Supabase Auth session (Google). Profile row is created on
+//   first sign-in (mlive_profiles) and loaded on every launch.
+// - Money: coins / diamonds / earnings come from the profile row.
+//   Gifts go through the mlive_send_gift RPC — the client never
+//   moves money itself. Recharge has NO fake credit: payments are
+//   not wired yet, so the Wallet shows an honest "coming soon" state.
+// - Following: mlive_follows rows.
+// - hostStatus: profile.host_status — 'viewer' | 'pending' | 'approved'.
+//   Only 'approved' unlocks Go Live. There is no demo override.
+// ─────────────────────────────────────────────────────────────────
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { supabase } from './supabase/client';
+import { AVATAR_COLORS, GIFTS as FALLBACK_GIFTS } from './config';
 
-// Simple in-app state (demo). Supabase replaces this later;
-// every screen uses this context, so the swap is in one place.
 const AppCtx = createContext(null);
 
+function randomAvatarColor() {
+  return AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)];
+}
+
+// One in-flight profile-ensure per user, so two concurrent calls
+// (getSession + onAuthStateChange) never double-insert.
+const profilePromises = {};
+
+async function ensureProfileRow(user) {
+  if (!profilePromises[user.id]) {
+    profilePromises[user.id] = (async () => {
+      const { data } = await supabase
+        .from('mlive_profiles')
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (data) return data;
+      const meta = user.user_metadata || {};
+      const base = {
+        id: user.id,
+        display_name: meta.full_name || meta.name || 'M Live User',
+        avatar_url: meta.avatar_url || meta.picture || null,
+        avatar_color: randomAvatarColor(),
+        language: 'English',
+      };
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const row =
+          attempt === 0
+            ? base
+            : {
+                ...base,
+                mlive_id: String(
+                  10000000 + Math.floor(Math.random() * 90000000)
+                ),
+              };
+        const { data: created, error } = await supabase
+          .from('mlive_profiles')
+          .insert(row)
+          .select()
+          .single();
+        if (!error && created) return created;
+        // 23505 = unique violation (rare mlive_id collision, or a
+        // concurrent insert of the same id) — retry with a fresh id.
+        if (!error || error.code !== '23505') break;
+        const { data: existing } = await supabase
+          .from('mlive_profiles')
+          .select('*')
+          .eq('id', user.id)
+          .maybeSingle();
+        if (existing) return existing;
+      }
+      return null;
+    })();
+  }
+  return profilePromises[user.id];
+}
+
 export function AppProvider({ children }) {
-  // Prototype default: approved host, so "+" opens Go Live directly.
-  // Real rule stays the same: only approved hosts can go live.
-  const [hostStatus, setHostStatus] = useState('approved'); // 'viewer' | 'pending' | 'approved'
-  const [coins, setCoins] = useState(12450);
-  const [diamonds, setDiamonds] = useState(0);
-  const [earnings, setEarnings] = useState(0);
-  const [following, setFollowing] = useState(['2']);
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [profile, setProfile] = useState(null);
+  const [gifts, setGifts] = useState(FALLBACK_GIFTS);
+  const [following, setFollowing] = useState([]);
   const [toast, setToast] = useState('');
+  const toastTimer = useRef(null);
 
-  const showToast = (msg) => {
+  const showToast = useCallback((msg) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 2500);
-  };
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(''), 3000);
+  }, []);
 
-  const sendGift = (gift) => {
-    if (coins < gift.price) {
-      showToast('Not enough coins — please recharge first.');
-      return false;
+  const loadGifts = useCallback(async () => {
+    const { data, error } = await supabase
+      .from('mlive_gifts')
+      .select('*')
+      .order('price_coins');
+    if (!error && data && data.length > 0) {
+      setGifts(
+        data.map((g) => ({
+          id: g.id,
+          name: g.name,
+          emoji: g.emoji,
+          price: g.price_coins,
+        }))
+      );
     }
-    setCoins((c) => c - gift.price);
-    setDiamonds((d) => d + gift.price * COIN_TO_DIAMOND_RATE);
-    setEarnings((e) => e + gift.price * COIN_TO_DIAMOND_RATE);
-    showToast(`Sent ${gift.emoji} ${gift.name} (-${gift.price} coins)`);
-    return true;
-  };
+  }, []);
 
-  const recharge = (pack) => {
-    setCoins((c) => c + pack.coins);
-    showToast(`Recharged ${pack.coins} coins (demo — no real payment yet)`);
-  };
+  const loadFollowing = useCallback(async (uid) => {
+    const { data } = await supabase
+      .from('mlive_follows')
+      .select('host_id')
+      .eq('follower_id', uid);
+    setFollowing((data || []).map((r) => r.host_id));
+  }, []);
 
-  const toggleFollow = (hostId) => {
-    setFollowing((f) => (f.includes(hostId) ? f.filter((x) => x !== hostId) : [...f, hostId]));
-  };
+  const refreshProfile = useCallback(async () => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) {
+      setProfile(null);
+      return null;
+    }
+    const p = await ensureProfileRow(user);
+    setProfile(p);
+    return p;
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+      setSession(data.session || null);
+      setAuthLoading(false);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange(async (_event, s) => {
+      if (!mounted) return;
+      setSession(s);
+      if (s && s.user) {
+        const p = await ensureProfileRow(s.user);
+        if (mounted) setProfile(p);
+        loadFollowing(s.user.id);
+      } else {
+        setProfile(null);
+        setFollowing([]);
+      }
+    });
+    loadGifts();
+    return () => {
+      mounted = false;
+      sub.subscription.unsubscribe();
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, [loadGifts, loadFollowing]);
+
+  const signOut = useCallback(async () => {
+    await supabase.auth.signOut();
+    setSession(null);
+    setProfile(null);
+    setFollowing([]);
+  }, []);
+
+  const updateProfile = useCallback(
+    async (patch) => {
+      if (!profile) return false;
+      const { data, error } = await supabase
+        .from('mlive_profiles')
+        .update(patch)
+        .eq('id', profile.id)
+        .select()
+        .single();
+      if (error) {
+        showToast('Could not save — please try again.');
+        return false;
+      }
+      setProfile(data);
+      return true;
+    },
+    [profile, showToast]
+  );
+
+  const toggleFollow = useCallback(
+    async (hostId) => {
+      if (!profile) return;
+      if (following.includes(hostId)) {
+        await supabase
+          .from('mlive_follows')
+          .delete()
+          .eq('follower_id', profile.id)
+          .eq('host_id', hostId);
+        setFollowing((f) => f.filter((x) => x !== hostId));
+      } else {
+        const { error } = await supabase
+          .from('mlive_follows')
+          .insert({ follower_id: profile.id, host_id: hostId });
+        if (!error) setFollowing((f) => [...f, hostId]);
+      }
+    },
+    [profile, following]
+  );
+
+  // Real gift: server-side settlement. Returns true on success.
+  const sendGift = useCallback(
+    async (gift, roomId, partyId) => {
+      if (!profile) return false;
+      const { data, error } = await supabase.rpc('mlive_send_gift', {
+        p_gift_id: gift.id,
+        p_room_id: roomId || null,
+        p_party_id: partyId || null,
+      });
+      if (error) {
+        const msg = String((error && error.message) || '');
+        if (msg.includes('insufficient-coins')) {
+          showToast('Not enough coins — please recharge first.');
+        } else if (msg.includes('self-gift')) {
+          showToast('You cannot send a gift to yourself.');
+        } else {
+          showToast('Gift failed — please try again.');
+        }
+        return false;
+      }
+      if (data && typeof data.coins === 'number') {
+        setProfile((p) => (p ? { ...p, coins: data.coins } : p));
+      } else {
+        refreshProfile();
+      }
+      showToast(`Sent ${gift.emoji} ${gift.name} (-${gift.price} coins)`);
+      return true;
+    },
+    [profile, showToast, refreshProfile]
+  );
 
   const value = useMemo(
-    () => ({ hostStatus, setHostStatus, coins, diamonds, earnings, following, toggleFollow, sendGift, recharge, toast, showToast }),
-    [hostStatus, coins, diamonds, earnings, following, toast]
+    () => ({
+      session,
+      authLoading,
+      profile,
+      hostStatus: (profile && profile.host_status) || 'viewer',
+      coins: (profile && profile.coins) || 0,
+      diamonds: (profile && profile.diamonds) || 0,
+      earnings: (profile && profile.earnings) || 0,
+      gifts,
+      following,
+      toggleFollow,
+      sendGift,
+      updateProfile,
+      refreshProfile,
+      signOut,
+      toast,
+      showToast,
+    }),
+    [
+      session,
+      authLoading,
+      profile,
+      gifts,
+      following,
+      toggleFollow,
+      sendGift,
+      updateProfile,
+      refreshProfile,
+      signOut,
+      toast,
+      showToast,
+    ]
   );
 
   return <AppCtx.Provider value={value}>{children}</AppCtx.Provider>;
