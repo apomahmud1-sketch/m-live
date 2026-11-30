@@ -1,79 +1,342 @@
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { AGORA_APP_ID_IS_PLACEHOLDER, COLORS } from '../config';
+// ─────────────────────────────────────────────────────────────────
+// M Live — real live video (Agora), and ONLY here.
+//
+// - Fetches a short-lived token from the token server, then joins
+//   the channel with react-native-agora. The token uid is derived
+//   from the signed-in user so it always matches joinChannel.
+// - Audience: shows the host's remote video (or an honest "waiting
+//   for the host" state). Broadcaster: shows the local preview.
+// - Errors are shown honestly — including err 110 (invalid token),
+//   which means the token server's certificate does not match the
+//   Agora project and needs fixing on the server side. We NEVER
+//   pretend video is playing when it is not.
+// - In Expo Go the native module is missing: we say so plainly.
+// ─────────────────────────────────────────────────────────────────
+import React, {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
+import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AGORA_APP_ID, AGORA_APP_ID_IS_PLACEHOLDER, COLORS } from '../config';
+import { fetchAgoraToken, numericUid } from './token';
+import { useApp } from '../store';
 
-// ─────────────────────────────────────────────────────────────────
-// Real live video lives here — and ONLY here.
-// - If AGORA_APP_ID is still the placeholder, we show a clear message
-//   and NEVER pretend the video is real.
-// - If a real App ID is set, we lazy-load react-native-agora (native
-//   module). It only works in a dev build / EAS build, NOT in Expo Go
-//   (Expo Go cannot load custom native modules). If the native module
-//   is missing, we fall back to the same clear message.
-// ─────────────────────────────────────────────────────────────────
-export default function LiveVideo({ channel = 'mlive-room-1', role = 'audience', style }) {
-  const [joined, setJoined] = React.useState(false);
-  const [error, setError] = React.useState('');
+function friendlyError(err) {
+  const msg = String((err && err.message) || err || '');
+  if (/110/.test(msg) || /invalid token/i.test(msg)) {
+    return 'Live video could not connect (invalid token). The video service is being fixed — please try again later.';
+  }
+  if (/timed out|abort|network|fetch/i.test(msg)) {
+    return 'Could not reach the video server. Check your connection and tap Retry.';
+  }
+  return msg || 'Live video could not start.';
+}
+
+const LiveVideo = forwardRef(function LiveVideo(
+  { channel = 'mlive-room-1', role = 'audience', style, onJoined, onLeft },
+  ref
+) {
+  const { profile } = useApp();
+  const [phase, setPhase] = useState('idle'); // idle | joining | joined | error
+  const [error, setError] = useState('');
+  const [remoteUids, setRemoteUids] = useState([]);
+  const [Agora, setAgora] = useState(null);
+  const engineRef = useRef(null);
+  const joinedRef = useRef(false);
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
+
+  // Lazy-load the native module so the app still runs in Expo Go
+  // (where the module does not exist) with a clear message.
+  useEffect(() => {
+    let mounted = true;
+    try {
+      // eslint-disable-next-line global-require
+      const mod = require('react-native-agora');
+      if (mounted) setAgora(mod);
+    } catch (e) {
+      if (mounted) {
+        setError(
+          'Live video needs a dev build or APK — it does not work in Expo Go.'
+        );
+        setPhase('error');
+      }
+    }
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const leave = useCallback(async () => {
+    const engine = engineRef.current;
+    if (engine && joinedRef.current) {
+      try {
+        await engine.leaveChannel();
+      } catch (e) {
+        // ignore — we are leaving anyway
+      }
+      joinedRef.current = false;
+    }
+    if (engine) {
+      try {
+        engine.release();
+      } catch (e) {
+        // ignore
+      }
+      engineRef.current = null;
+    }
+    if (onLeft) onLeft();
+  }, [onLeft]);
+
+  useEffect(() => () => {
+    leave();
+  }, [leave]);
+
+  const join = useCallback(async () => {
+    if (!Agora || AGORA_APP_ID_IS_PLACEHOLDER) return;
+    if (joinedRef.current || phase === 'joining') return;
+    setError('');
+    setPhase('joining');
+    let engine = engineRef.current;
+    try {
+      const uid = profile ? numericUid(profile.id) : Math.floor(Math.random() * 2000000000) + 1;
+      const token = await fetchAgoraToken(
+        channelRef.current,
+        uid,
+        role === 'broadcaster' ? 'broadcaster' : 'audience'
+      );
+      if (!engine) {
+        engine = Agora.createAgoraRtcEngine();
+        engineRef.current = engine;
+        engine.initialize({
+          appId: AGORA_APP_ID,
+          channelProfile:
+            Agora.ChannelProfileType.ChannelProfileLiveBroadcasting,
+        });
+        engine.registerEventHandler({
+          onJoinChannelSuccess: () => {
+            joinedRef.current = true;
+            setPhase('joined');
+            if (onJoined) onJoined();
+          },
+          onUserJoined: (_connection, uid2) => {
+            setRemoteUids((u) => (u.includes(uid2) ? u : [...u, uid2]));
+          },
+          onUserOffline: (_connection, uid2) => {
+            setRemoteUids((u) => u.filter((x) => x !== uid2));
+          },
+          onError: (err, msg) => {
+            setError(friendlyError(`${err} ${msg || ''}`));
+            setPhase('error');
+          },
+          onLeaveChannel: () => {
+            joinedRef.current = false;
+            setRemoteUids([]);
+          },
+        });
+        engine.enableVideo();
+        if (role === 'broadcaster') {
+          engine.setClientRole(
+            Agora.ClientRoleType.ClientRoleBroadcaster
+          );
+          engine.startPreview();
+        } else {
+          engine.setClientRole(Agora.ClientRoleType.ClientRoleAudience);
+        }
+      }
+      await engine.joinChannel(token, channelRef.current, uid, {
+        clientRoleType:
+          role === 'broadcaster'
+            ? Agora.ClientRoleType.ClientRoleBroadcaster
+            : Agora.ClientRoleType.ClientRoleAudience,
+      });
+    } catch (e) {
+      setError(friendlyError(e));
+      setPhase('error');
+      try {
+        if (engine) engine.release();
+      } catch (_e) {
+        // ignore
+      }
+      engineRef.current = null;
+    }
+  }, [Agora, role, profile, phase, onJoined]);
+
+  // Auto-join once the native module is ready.
+  const autoJoined = useRef(false);
+  useEffect(() => {
+    if (Agora && !AGORA_APP_ID_IS_PLACEHOLDER && !autoJoined.current) {
+      autoJoined.current = true;
+      join();
+    }
+  }, [Agora, join]);
+
+  useImperativeHandle(ref, () => ({
+    switchCamera: () => {
+      try {
+        if (engineRef.current) engineRef.current.switchCamera();
+      } catch (e) {
+        // ignore
+      }
+    },
+    setMuted: (muted) => {
+      try {
+        if (engineRef.current) engineRef.current.muteLocalAudioStream(muted);
+      } catch (e) {
+        // ignore
+      }
+    },
+    setBeauty: (on) => {
+      try {
+        if (engineRef.current) {
+          engineRef.current.setBeautyEffectOptions(on, {
+            lighteningContrastLevel: 1,
+            lighteningLevel: 0.7,
+            smoothnessLevel: 0.8,
+            rednessLevel: 0.3,
+          });
+        }
+      } catch (e) {
+        // ignore
+      }
+    },
+    leave,
+    retry: () => {
+      autoJoined.current = true;
+      join();
+    },
+  }));
 
   if (AGORA_APP_ID_IS_PLACEHOLDER) {
     return (
       <View style={[styles.box, style]}>
         <Text style={styles.emoji}>📹</Text>
-        <Text style={styles.title}>Live video needs your free Agora App ID</Text>
+        <Text style={styles.title}>Live video is not configured</Text>
         <Text style={styles.text}>
-          1. Sign up free at console.agora.io{'\n'}
-          2. Create a project and copy the App ID{'\n'}
-          3. Paste it in app.json → extra → AGORA_APP_ID{'\n'}
-          (or in a .env file — see README.md)
+          The Agora App ID is missing. Add it in app.json → extra → AGORA_APP_ID.
         </Text>
-        <Text style={styles.note}>Demo video is shown here until then — no fake live video.</Text>
       </View>
     );
   }
 
-  if (error) {
+  if (phase === 'error') {
     return (
       <View style={[styles.box, style]}>
         <Text style={styles.emoji}>⚠️</Text>
         <Text style={styles.title}>Live video could not start</Text>
         <Text style={styles.text}>{error}</Text>
-        <Text style={styles.note}>Agora needs a dev build / EAS build — it does not work in Expo Go.</Text>
+        <TouchableOpacity
+          style={styles.btn}
+          onPress={() => {
+            setError('');
+            setPhase('idle');
+            autoJoined.current = true;
+            join();
+          }}
+        >
+          <Text style={styles.btnText}>Retry</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
-  // Real Agora path — loaded lazily so the app still runs without it.
-  let AgoraView = null;
-  try {
-    // eslint-disable-next-line global-require
-    const Agora = require('react-native-agora');
-    AgoraView = Agora.RtcSurfaceView;
-    // NOTE: full join logic (createAgoraRtcEngine, joinChannel) goes here
-    // once a real App ID + channel token are set. See README.md §2.
-    void AgoraView;
-  } catch (e) {
-    setError('react-native-agora native module is not available in this build.');
-    return null;
+  if (phase === 'joining' || phase === 'idle' || !Agora) {
+    return (
+      <View style={[styles.box, style]}>
+        <ActivityIndicator size="large" color={COLORS.pink} />
+        <Text style={[styles.text, styles.waiting]}>
+          {phase === 'joining' ? 'Connecting to live video…' : 'Starting video…'}
+        </Text>
+      </View>
+    );
+  }
+
+  const RtcSurfaceView = Agora.RtcSurfaceView;
+  const isBroadcaster = role === 'broadcaster';
+
+  if (isBroadcaster) {
+    return (
+      <View style={[styles.videoWrap, style]}>
+        <RtcSurfaceView style={styles.video} canvas={{ uid: 0 }} />
+        <View style={styles.liveBadge}>
+          <Text style={styles.liveText}>● LIVE — you</Text>
+        </View>
+      </View>
+    );
+  }
+
+  if (remoteUids.length === 0) {
+    return (
+      <View style={[styles.box, style]}>
+        <Text style={styles.emoji}>📹</Text>
+        <Text style={styles.title}>Waiting for the host…</Text>
+        <Text style={styles.text}>
+          You joined the room. The host's video will appear here as soon as
+          they are on camera.
+        </Text>
+      </View>
+    );
   }
 
   return (
-    <View style={[styles.box, style]}>
-      <Text style={styles.emoji}>📹</Text>
-      <Text style={styles.title}>Agora is configured — join the channel to go live</Text>
-      <Text style={styles.text}>Channel: {channel} · Role: {role}</Text>
-      <TouchableOpacity style={styles.btn} onPress={() => setJoined(true)}>
-        <Text style={styles.btnText}>{joined ? 'Joined ✓' : 'Join live channel'}</Text>
-      </TouchableOpacity>
+    <View style={[styles.videoWrap, style]}>
+      {remoteUids.slice(0, 4).map((uid) => (
+        <RtcSurfaceView
+          key={uid}
+          style={remoteUids.length > 1 ? styles.videoTile : styles.video}
+          canvas={{ uid }}
+        />
+      ))}
+      <View style={styles.liveBadge}>
+        <Text style={styles.liveText}>● LIVE</Text>
+      </View>
     </View>
   );
-}
+});
+
+export default LiveVideo;
 
 const styles = StyleSheet.create({
-  box: { backgroundColor: '#1f2937', alignItems: 'center', justifyContent: 'center', padding: 20, borderRadius: 12 },
-  btn: { backgroundColor: COLORS.purple, borderRadius: 20, marginTop: 14, paddingHorizontal: 20, paddingVertical: 10 },
+  box: {
+    alignItems: 'center',
+    backgroundColor: '#1f2937',
+    borderRadius: 12,
+    justifyContent: 'center',
+    padding: 20,
+  },
+  btn: {
+    backgroundColor: COLORS.purple,
+    borderRadius: 20,
+    marginTop: 14,
+    paddingHorizontal: 20,
+    paddingVertical: 10,
+  },
   btnText: { color: '#fff', fontWeight: 'bold' },
   emoji: { fontSize: 40, marginBottom: 8 },
-  note: { color: '#fbbf24', fontSize: 12, marginTop: 12, textAlign: 'center' },
+  liveBadge: {
+    backgroundColor: '#ef4444',
+    borderRadius: 8,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    position: 'absolute',
+    right: 8,
+    top: 8,
+  },
+  liveText: { color: '#fff', fontSize: 10, fontWeight: 'bold' },
   text: { color: '#d1d5db', fontSize: 13, lineHeight: 20, textAlign: 'center' },
   title: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 8, textAlign: 'center' },
+  video: { height: '100%', width: '100%' },
+  videoTile: { flex: 1 },
+  videoWrap: {
+    backgroundColor: '#000',
+    borderRadius: 12,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    overflow: 'hidden',
+  },
+  waiting: { marginTop: 12 },
 });
