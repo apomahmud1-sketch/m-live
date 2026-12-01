@@ -8,7 +8,7 @@
 // ─────────────────────────────────────────────────────────────────
 import React from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, useNavigation } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
@@ -27,6 +27,10 @@ import WalletScreen from './src/screens/WalletScreen';
 import ProfileScreen from './src/screens/ProfileScreen';
 import MessagesScreen from './src/screens/MessagesScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
+import MatchScreen from './src/screens/MatchScreen';
+import MatchCallScreen from './src/screens/MatchCallScreen';
+import MatchHistoryScreen from './src/screens/MatchHistoryScreen';
+import CheckInScreen from './src/screens/CheckInScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -37,6 +41,65 @@ function Toast() {
   return (
     <View style={styles.toast}>
       <Text style={styles.toastText}>{toast}</Text>
+    </View>
+  );
+}
+
+// Incoming 1-to-1 Match call banner. When someone matches me, the
+// store's Realtime subscription sets incomingCall; I accept (host
+// side of the call) or decline.
+function IncomingCallOverlay() {
+  const { incomingCall, acceptIncomingCall, declineIncomingCall, showToast } = useApp();
+  const navigation = useNavigation();
+  if (!incomingCall) return null;
+  const { call, caller } = incomingCall;
+  const accept = async () => {
+    const res = await acceptIncomingCall();
+    if (!res) return;
+    navigation.navigate('MatchCall', {
+      call: {
+        call_id: res.call_id,
+        channel: res.channel,
+        price_per_min: res.price_per_min,
+        free_match: res.free_match,
+        grace_seconds: res.grace_seconds,
+      },
+      role: 'host',
+      peer: {
+        id: res.caller_id,
+        display_name: res.caller_name,
+        level: res.caller_level,
+      },
+    });
+  };
+  return (
+    <View style={styles.incoming}>
+      <Text style={styles.incomingTitle}>📞 Incoming 1-to-1 call</Text>
+      <Text style={styles.incomingText}>
+        {caller.display_name || 'Someone'} · Lv{caller.level || 1}
+        {caller.country ? ` · ${caller.country}` : ''}
+      </Text>
+      <Text style={styles.incomingText}>
+        You earn {(call.price_per_min || 0).toLocaleString()} coins / min
+        {call.free_match ? ' · free match (first 2 min free)' : ''}
+      </Text>
+      <View style={styles.incomingBtns}>
+        <TouchableOpacity
+          style={[styles.incomingBtn, styles.declineBtn]}
+          onPress={() => {
+            declineIncomingCall();
+            showToast('Call declined.');
+          }}
+        >
+          <Text style={styles.incomingBtnText}>Decline</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.incomingBtn, styles.acceptBtn]}
+          onPress={accept}
+        >
+          <Text style={styles.incomingBtnText}>Accept</Text>
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }
@@ -146,6 +209,10 @@ function Root() {
             <Stack.Screen name="HostApply" component={HostApplyScreen} />
             <Stack.Screen name="WalletTab" component={WalletScreen} />
             <Stack.Screen name="Settings" component={SettingsScreen} />
+            <Stack.Screen name="Match" component={MatchScreen} />
+            <Stack.Screen name="MatchCall" component={MatchCallScreen} />
+            <Stack.Screen name="MatchHistory" component={MatchHistoryScreen} />
+            <Stack.Screen name="CheckIn" component={CheckInScreen} />
           </>
         ) : (
           <Stack.Screen name="Login" component={LoginScreen} />
@@ -153,6 +220,7 @@ function Root() {
         <Stack.Screen name="Terms" component={LegalScreen} initialParams={{ doc: 'terms' }} />
         <Stack.Screen name="Privacy" component={LegalScreen} initialParams={{ doc: 'privacy' }} />
       </Stack.Navigator>
+      <IncomingCallOverlay />
       <Toast />
       <StatusBar style="auto" />
     </NavigationContainer>
@@ -168,6 +236,30 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+  acceptBtn: { backgroundColor: COLORS.green },
+  declineBtn: { backgroundColor: '#ef4444' },
+  incoming: {
+    backgroundColor: '#111827',
+    borderRadius: 16,
+    bottom: 110,
+    elevation: 8,
+    left: 16,
+    padding: 16,
+    position: 'absolute',
+    right: 16,
+    shadowColor: '#000',
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+  },
+  incomingBtn: {
+    borderRadius: 20,
+    flex: 1,
+    paddingVertical: 11,
+  },
+  incomingBtnText: { color: '#fff', fontWeight: 'bold', textAlign: 'center' },
+  incomingBtns: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  incomingText: { color: '#d1d5db', fontSize: 13, marginTop: 4 },
+  incomingTitle: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
   loading: { alignItems: 'center', backgroundColor: '#fff', flex: 1, justifyContent: 'center' },
   loadingLogo: { color: COLORS.purpleDark, fontSize: 32, fontWeight: 'bold', marginBottom: 20 },
   plusBtn: {
