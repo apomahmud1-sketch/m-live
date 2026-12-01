@@ -37,7 +37,7 @@ function friendlyError(err) {
 }
 
 const LiveVideo = forwardRef(function LiveVideo(
-  { channel = 'mlive-room-1', role = 'audience', style, onJoined, onLeft },
+  { channel = 'mlive-room-1', role = 'audience', duo = false, style, onJoined, onLeft, onRemoteChange },
   ref
 ) {
   const { profile } = useApp();
@@ -166,6 +166,12 @@ const LiveVideo = forwardRef(function LiveVideo(
     }
   }, [Agora, role, profile, phase, onJoined]);
 
+  // Tell the parent when a remote user joins/leaves (used by
+  // 1-to-1 calls to know the other side connected).
+  useEffect(() => {
+    if (onRemoteChange) onRemoteChange(remoteUids.length);
+  }, [remoteUids.length, onRemoteChange]);
+
   // Auto-join once the native module is ready.
   const autoJoined = useRef(false);
   useEffect(() => {
@@ -259,6 +265,32 @@ const LiveVideo = forwardRef(function LiveVideo(
   const isBroadcaster = role === 'broadcaster';
 
   if (isBroadcaster) {
+    // 1-to-1 (duo): the other person's video is the main view and
+    // my own camera is a small picture-in-picture. Until they join,
+    // show my camera full-screen with a waiting note.
+    if (duo) {
+      if (remoteUids.length === 0) {
+        return (
+          <View style={[styles.videoWrap, style]}>
+            <RtcSurfaceView style={styles.video} canvas={{ uid: 0 }} />
+            <View style={styles.waitingBadge}>
+              <Text style={styles.liveText}>Waiting for the other person…</Text>
+            </View>
+          </View>
+        );
+      }
+      return (
+        <View style={[styles.videoWrap, style]}>
+          <RtcSurfaceView style={styles.video} canvas={{ uid: remoteUids[0] }} />
+          <View style={styles.pip}>
+            <RtcSurfaceView style={styles.pipVideo} canvas={{ uid: 0 }} />
+          </View>
+          <View style={styles.liveBadge}>
+            <Text style={styles.liveText}>● LIVE — 1-to-1</Text>
+          </View>
+        </View>
+      );
+    }
     return (
       <View style={[styles.videoWrap, style]}>
         <RtcSurfaceView style={styles.video} canvas={{ uid: 0 }} />
@@ -327,6 +359,18 @@ const styles = StyleSheet.create({
     top: 8,
   },
   liveText: { color: '#fff', fontSize: 10, fontWeight: 'bold' },
+  pip: {
+    borderColor: '#fff',
+    borderRadius: 10,
+    borderWidth: 2,
+    bottom: 10,
+    height: 150,
+    overflow: 'hidden',
+    position: 'absolute',
+    right: 10,
+    width: 105,
+  },
+  pipVideo: { height: '100%', width: '100%' },
   text: { color: '#d1d5db', fontSize: 13, lineHeight: 20, textAlign: 'center' },
   title: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 8, textAlign: 'center' },
   video: { height: '100%', width: '100%' },
@@ -339,4 +383,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   waiting: { marginTop: 12 },
+  waitingBadge: {
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    borderRadius: 8,
+    bottom: 10,
+    left: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    position: 'absolute',
+  },
 });
