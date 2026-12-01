@@ -18,6 +18,7 @@ import { useApp } from '../store';
 import LiveVideo from '../agora/LiveVideo';
 import RoomChat from '../components/RoomChat';
 import GiftBar from '../components/GiftBar';
+import ModerationPanel from '../components/ModerationPanel';
 
 export default function LiveRoomScreen({ route, navigation }) {
   const room = (route.params && route.params.room) || null;
@@ -31,11 +32,35 @@ export default function LiveRoomScreen({ route, navigation }) {
   const [ended, setEnded] = useState(false);
   const [muted, setMuted] = useState(false);
   const [beautyOn, setBeautyOn] = useState(false);
+  const [modOpen, setModOpen] = useState(false);
+  const [isMod, setIsMod] = useState(false);
   const videoRef = useRef(null);
   const countedRef = useRef(false);
 
   const roomId = room ? room.id : null;
   const isFollowing = host && host.id ? following.includes(host.id) : false;
+
+  // Am I a moderator of this room (host, or a room admin)?
+  useEffect(() => {
+    if (!roomId || !profile) return undefined;
+    if (isHost) {
+      setIsMod(true);
+      return undefined;
+    }
+    let cancelled = false;
+    supabase
+      .rpc('mlive_get_room_mod_state', { p_room_id: roomId })
+      .then(({ data }) => {
+        if (!cancelled && data) {
+          setIsMod(
+            (data.admins || []).some((a) => a.user_id === profile.id)
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, profile, isHost]);
 
   // Count this viewer (audience only), and un-count on leave.
   useEffect(() => {
@@ -58,6 +83,7 @@ export default function LiveRoomScreen({ route, navigation }) {
   }, [roomId, isHost]);
 
   // Poll the room row so the viewer count and ended state stay fresh.
+  // Non-hosts are also removed if the host kicked or blocked them.
   useEffect(() => {
     if (!roomId) return undefined;
     const t = setInterval(async () => {
@@ -70,9 +96,30 @@ export default function LiveRoomScreen({ route, navigation }) {
         setViewerCount(data.viewer_count || 0);
         if (data.status === 'ended') setEnded(true);
       }
+      if (!isHost && profile) {
+        const [{ data: kicks }, { data: blocks }] = await Promise.all([
+          supabase
+            .from('mlive_room_kicks')
+            .select('id')
+            .eq('room_id', roomId)
+            .eq('user_id', profile.id)
+            .limit(1),
+          supabase
+            .from('mlive_room_blocks')
+            .select('id')
+            .eq('room_id', roomId)
+            .eq('user_id', profile.id)
+            .limit(1),
+        ]);
+        if ((kicks && kicks.length > 0) || (blocks && blocks.length > 0)) {
+          if (videoRef.current) videoRef.current.leave();
+          showToast('You were removed from this room.');
+          navigation.goBack();
+        }
+      }
     }, 10000);
     return () => clearInterval(t);
-  }, [roomId]);
+  }, [roomId, isHost, profile, navigation, showToast]);
 
   const endLive = async () => {
     if (!roomId) return;
@@ -177,6 +224,12 @@ export default function LiveRoomScreen({ route, navigation }) {
             >
               <Text style={styles.endBtnText}>■ End live</Text>
             </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.actionBtn}
+              onPress={() => setModOpen(true)}
+            >
+              <Text>🛡️ Moderate</Text>
+            </TouchableOpacity>
           </>
         ) : (
           <>
@@ -194,6 +247,14 @@ export default function LiveRoomScreen({ route, navigation }) {
                 🎁 Gift · 🪙 {coins.toLocaleString()}
               </Text>
             </TouchableOpacity>
+            {isMod ? (
+              <TouchableOpacity
+                style={styles.actionBtn}
+                onPress={() => setModOpen(true)}
+              >
+                <Text>🛡️ Moderate</Text>
+              </TouchableOpacity>
+            ) : null}
           </>
         )}
       </View>
@@ -203,6 +264,13 @@ export default function LiveRoomScreen({ route, navigation }) {
           <GiftBar roomId={room.id} dark />
         </View>
       ) : null}
+
+      <ModerationPanel
+        visible={modOpen}
+        roomId={room.id}
+        hostId={host.id}
+        onClose={() => setModOpen(false)}
+      />
     </View>
   );
 }
