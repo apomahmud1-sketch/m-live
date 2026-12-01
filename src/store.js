@@ -90,6 +90,9 @@ export function AppProvider({ children }) {
   const [following, setFollowing] = useState([]);
   const [toast, setToast] = useState('');
   const toastTimer = useRef(null);
+  // Incoming 1-to-1 Match call for me (as host). Set by a Realtime
+  // subscription on mlive_match_calls; App.js renders the banner.
+  const [incomingCall, setIncomingCall] = useState(null);
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -122,6 +125,63 @@ export function AppProvider({ children }) {
     setFollowing((data || []).map((r) => r.host_id));
   }, []);
 
+  // Listen for incoming 1-to-1 Match calls (someone matched me).
+  // A ringing call row for me as host arrives over Realtime; we
+  // fetch the caller's profile so the banner can show their name.
+  useEffect(() => {
+    if (!profile || !profile.id) return undefined;
+    const channel = supabase
+      .channel(`mlive-incoming-${profile.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'mlive_match_calls',
+          filter: `host_id=eq.${profile.id}`,
+        },
+        async (payload) => {
+          const call = payload.new;
+          if (!call || call.status !== 'ringing') return;
+          const { data: caller } = await supabase
+            .from('mlive_profiles')
+            .select('id, display_name, avatar_color, level, country')
+            .eq('id', call.caller_id)
+            .maybeSingle();
+          setIncomingCall({ call, caller: caller || { id: call.caller_id } });
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [profile]);
+
+  const acceptIncomingCall = useCallback(async () => {
+    if (!incomingCall) return null;
+    const { data, error } = await supabase.rpc('mlive_accept_match_call', {
+      p_call_id: incomingCall.call.id,
+    });
+    setIncomingCall(null);
+    if (error) {
+      showToast('Could not accept the call — please try again.');
+      return null;
+    }
+    return data;
+  }, [incomingCall, showToast]);
+
+  const declineIncomingCall = useCallback(async () => {
+    if (!incomingCall) return;
+    await supabase.rpc('mlive_decline_match_call', {
+      p_call_id: incomingCall.call.id,
+    });
+    setIncomingCall(null);
+  }, [incomingCall]);
+
+  const dismissIncomingCall = useCallback(() => {
+    setIncomingCall(null);
+  }, []);
+
   const refreshProfile = useCallback(async () => {
     const {
       data: { user },
@@ -152,6 +212,7 @@ export function AppProvider({ children }) {
       } else {
         setProfile(null);
         setFollowing([]);
+        setIncomingCall(null);
       }
     });
     loadGifts();
@@ -167,6 +228,7 @@ export function AppProvider({ children }) {
     setSession(null);
     setProfile(null);
     setFollowing([]);
+    setIncomingCall(null);
   }, []);
 
   const updateProfile = useCallback(
@@ -257,6 +319,10 @@ export function AppProvider({ children }) {
       signOut,
       toast,
       showToast,
+      incomingCall,
+      acceptIncomingCall,
+      declineIncomingCall,
+      dismissIncomingCall,
     }),
     [
       session,
@@ -271,6 +337,10 @@ export function AppProvider({ children }) {
       signOut,
       toast,
       showToast,
+      incomingCall,
+      acceptIncomingCall,
+      declineIncomingCall,
+      dismissIncomingCall,
     ]
   );
 
