@@ -25,6 +25,20 @@ export const TOKEN_SERVER_URL =
 // 1 gift coin = 1 diamond for the host.
 export const COIN_TO_DIAMOND_RATE = 1;
 
+// 1-to-1 Match price cap by host level (mirrors the server-side
+// mlive_match_price_cap): Lv 1-2: 300/min, Lv 3-5: 600/min,
+// Lv 6-8: 1200/min, Lv 9+: 2400/min.
+export function matchPriceCapForLevel(level) {
+  const lv = Number(level) || 1;
+  if (lv >= 9) return 2400;
+  if (lv >= 6) return 1200;
+  if (lv >= 3) return 600;
+  return 300;
+}
+
+// Daily free 1-to-1 matches per user.
+export const FREE_MATCHES_PER_DAY = 3;
+
 export const COLORS = {
   goldTop: '#fff8e1',
   goldMid: '#fdf0c0',
