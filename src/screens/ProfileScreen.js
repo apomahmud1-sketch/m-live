@@ -14,6 +14,7 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -21,7 +22,7 @@ import {
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { LinearGradient } from 'expo-linear-gradient';
-import { COLORS, LANGUAGES } from '../config';
+import { COLORS, LANGUAGES, matchPriceCapForLevel } from '../config';
 import { supabase } from '../supabase/client';
 import { useApp } from '../store';
 
@@ -102,13 +103,19 @@ export default function ProfileScreen({ navigation }) {
       showToast('Chat price must be 0 or more.');
       return;
     }
+    // 1-to-1 Match price is capped by level (server enforces it too).
+    const cap = matchPriceCapForLevel(profile.level || 1);
+    const finalPrice = Math.min(price, cap);
+    if (finalPrice !== price) {
+      showToast(`Chat price is capped at ${cap.toLocaleString()} coins/min for your level.`);
+    }
     setSaving(true);
     const ok = await updateProfile({
       display_name: name.trim(),
       country: country.trim() || null,
       language,
       gender: gender || null,
-      chat_price_per_min: price,
+      chat_price_per_min: finalPrice,
     });
     setSaving(false);
     if (ok) {
@@ -299,6 +306,40 @@ export default function ProfileScreen({ navigation }) {
             <Text style={styles.menuText}>🎁 My invitation — code {profile.mlive_id}</Text>
             <Text>›</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.menuRow}
+            onPress={() => navigation.navigate('CheckIn')}
+          >
+            <Text style={styles.menuText}>📅 Daily Check-in — earn coins every day</Text>
+            <Text>›</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.menuRow}
+            onPress={() => navigation.navigate('MatchHistory')}
+          >
+            <Text style={styles.menuText}>📞 Match History — my 1-to-1 calls</Text>
+            <Text>›</Text>
+          </TouchableOpacity>
+          {hostStatus === 'approved' ? (
+            <View style={styles.menuRow}>
+              <Text style={styles.menuText}>
+                🎲 Available for 1-to-1 matches
+              </Text>
+              <Switch
+                value={Boolean(profile.match_available)}
+                onValueChange={async (v) => {
+                  const ok = await updateProfile({ match_available: v });
+                  if (ok) {
+                    showToast(
+                      v
+                        ? 'You are now available for 1-to-1 matches.'
+                        : 'Matching turned off.'
+                    );
+                  }
+                }}
+              />
+            </View>
+          ) : null}
           <View style={styles.menuRow}>
             <Text style={styles.menuText}>
               💬 My chat price — {(profile.chat_price_per_min ?? 1260).toLocaleString()}/min
