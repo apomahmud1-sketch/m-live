@@ -430,6 +430,20 @@ select 'mlive_tables' as t, count(*) as rows
   from information_schema.tables
   where table_schema = 'public' and table_name like 'mlive\_%';
 
+-- ── Phase 1 (2026-12-01, Vero Live parity) ─────────────────────
+-- Match 1-to-1 calls, daily check-in, host moderation:
+-- see supabase/phase1.sql (already applied). New tables:
+--   mlive_match_calls, mlive_checkins, mlive_room_mutes,
+--   mlive_room_blocks, mlive_room_admins, mlive_room_kicks,
+--   mlive_room_blocked_words
+-- New RPCs: mlive_start_match_call, mlive_request_match,
+-- mlive_accept_match_call, mlive_decline_match_call,
+-- mlive_match_tick, mlive_end_match_call, mlive_check_in,
+-- mlive_room_moderate, mlive_get_room_mod_state,
+-- mlive_match_price_cap. Profile columns: match_available,
+-- free_matches_left, free_matches_reset.
+-- ─────────────────────────────────────────────────────────────────
+
 -- ── Role grants (required: tables created via the Management API do
 -- not get Supabase's dashboard default privileges; without these the
 -- anon role gets "permission denied for table" on every REST read.
