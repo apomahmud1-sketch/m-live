@@ -24,10 +24,37 @@ export default function RoomChat({ roomId, partyId, dark }) {
   const [msg, setMsg] = useState('');
   const [loading, setLoading] = useState(true);
   const listRef = useRef(null);
+  // Room moderation (live rooms only): muted / blocked / blocked words.
+  const [modWords, setModWords] = useState([]);
+  const [amMuted, setAmMuted] = useState(false);
+  const [amBlocked, setAmBlocked] = useState(false);
 
   const table = roomId ? 'mlive_room_messages' : 'mlive_party_messages';
   const key = roomId ? 'room_id' : 'party_id';
   const id = roomId || partyId;
+
+  // Hide blocked words (whole words, case-insensitive).
+  const filterWords = useCallback(
+    (text) => {
+      if (!modWords.length || !text) return text;
+      const escaped = modWords.map((w) =>
+        w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      );
+      return text.replace(new RegExp(`\\b(${escaped.join('|')})\\b`, 'gi'), '***');
+    },
+    [modWords]
+  );
+
+  const loadMod = useCallback(async () => {
+    if (!roomId || !profile) return;
+    const { data } = await supabase.rpc('mlive_get_room_mod_state', {
+      p_room_id: roomId,
+    });
+    if (!data) return;
+    setModWords(data.words || []);
+    setAmMuted((data.muted || []).some((m) => m.user_id === profile.id));
+    setAmBlocked((data.blocked || []).some((m) => m.user_id === profile.id));
+  }, [roomId, profile]);
 
   const load = useCallback(async () => {
     const { data, error } = await supabase
@@ -46,6 +73,7 @@ export default function RoomChat({ roomId, partyId, dark }) {
 
   useEffect(() => {
     load();
+    loadMod();
     const channel = supabase
       .channel(`mlive-chat-${table}-${id}`)
       .on(
@@ -61,11 +89,13 @@ export default function RoomChat({ roomId, partyId, dark }) {
       )
       .subscribe();
     const poll = setInterval(load, 6000);
+    const modPoll = setInterval(loadMod, 30000);
     return () => {
       clearInterval(poll);
+      clearInterval(modPoll);
       supabase.removeChannel(channel);
     };
-  }, [load, table, id, key]);
+  }, [load, loadMod, table, id, key]);
 
   useEffect(() => {
     if (messages.length > 0 && listRef.current) {
@@ -76,12 +106,20 @@ export default function RoomChat({ roomId, partyId, dark }) {
   const send = async () => {
     const text = msg.trim();
     if (!text || !profile) return;
+    if (amBlocked) {
+      showToast('You are blocked from chatting in this room.');
+      return;
+    }
+    if (amMuted) {
+      showToast('You are muted in this room.');
+      return;
+    }
     setMsg('');
     const { error } = await supabase.from(table).insert({
       [key]: id,
       user_id: profile.id,
       user_name: profile.display_name || 'M Live User',
-      text: text.slice(0, 200),
+      text: filterWords(text).slice(0, 200),
     });
     if (error) {
       showToast('Message failed to send — please try again.');
@@ -110,19 +148,26 @@ export default function RoomChat({ roomId, partyId, dark }) {
         renderItem={({ item }) => (
           <Text style={[styles.line, dark && styles.lineDark]}>
             <Text style={styles.user}>{item.user_name}: </Text>
-            {item.text}
+            {filterWords(item.text)}
           </Text>
         )}
       />
       <View style={styles.inputRow}>
         <TextInput
           style={[styles.input, dark && styles.inputDark]}
-          placeholder="Say something…"
+          placeholder={
+            amBlocked
+              ? 'You are blocked in this room'
+              : amMuted
+                ? 'You are muted in this room'
+                : 'Say something…'
+          }
           placeholderTextColor={dark ? '#9ca3af' : '#9ca3af'}
           value={msg}
           onChangeText={setMsg}
           onSubmitEditing={send}
           maxLength={200}
+          editable={!amMuted && !amBlocked}
         />
         <TouchableOpacity style={styles.send} onPress={send}>
           <Text style={styles.sendText}>Send</Text>
